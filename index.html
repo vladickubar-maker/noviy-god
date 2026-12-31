@@ -16,7 +16,7 @@
     #viewer, #terminal { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
     #viewer { z-index: 10; background: rgba(0, 0, 0, 0.6); cursor: pointer; }
     #viewer video { position: static; width: min(90vw, 150vh); height: auto; max-height: 85%; opacity: 1; pointer-events: auto; }
-    #viewer img { max-width: 90%; max-height: 85%; }
+    #viewer img { max-width: 90%; max-height: 85%; color: #fff; }
     #terminal { z-index: 5; background: #000; }
 
     #stage { position: relative; width: min(100vw, 177.78vh); aspect-ratio: 16 / 9; container-type: size; }
@@ -81,8 +81,15 @@
     const termClose = $('termClose'), termDenied = $('termDenied'), termApproved = $('termApproved');
     const openLink = url => () => window.open(url, '_blank', 'noopener');
     const play = media => media.play().catch(() => {});
-    // если телефон не даёт включить видео со звуком, включаем без звука
     const playVideo = video => video.play().catch(() => { video.muted = true; play(video); });
+
+    // на iPhone фоновые видео без звука, чтобы они не спорили с музыкой
+    const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    if (isIOS) {
+      [powerOff, powerOn, working, termClose, termDenied, termApproved]
+        .forEach(v => { v.muted = true; });
+    }
 
     // ---------- музыка ----------
     const player = new Audio();
@@ -187,7 +194,8 @@
 
     function openClip(name) {
       clipName = name;
-      if (name === 'ng') {
+      // ng останавливает музыку везде, на iPhone её останавливает любое видео
+      if (name === 'ng' || isIOS) {
         stopped = [player, winter, pc].filter(a => !a.paused && !a.ended);
         stopped.forEach(a => a.pause());
       } else duck(DUCK);
@@ -201,12 +209,16 @@
       clip.hidden = false;
       picture.hidden = true;
       viewer.hidden = false;
-      play(clip);
+      clip.play().catch(error => {
+        // iPhone не дал запустить со звуком: запускаем без него
+        if (!isIOS || error.name !== 'NotAllowedError') return;
+        clip.muted = true;
+        play(clip);
+      });
     }
 
     let gallery = [], index = 0, looped = false, paths = [];
 
-    // перебираем папки и расширения: на GitHub регистр букв важен
     function showPicture() {
       const name = gallery[index];
       paths = ['images', 'image', 'Images'].flatMap(folder =>
@@ -219,7 +231,6 @@
       if (paths.length) picture.src = paths.shift();
       else picture.alt = `Не найден файл: ${gallery[index]}`;
     });
-    picture.style.color = '#fff';
 
     function openGallery(names, loop = false) {
       gallery = names;
@@ -307,6 +318,8 @@
       codeInput.blur();
       if (Object.hasOwn(commands, value)) commands[value]();
       else showTerm(termDenied);
+      // пока есть нажатие, заранее разрешаем на iPhone будущее видео ng
+      if (isIOS && viewer.hidden) clip.load();
     });
 
     termDenied.addEventListener('ended', () => { if (wanted === termDenied) showTerm(termClose); });
@@ -392,6 +405,16 @@
     });
     powerOn.addEventListener('playing', () => spots.forEach(s => { s.button.hidden = false; }), { once: true });
     powerOn.addEventListener('ended', () => switchTo(working, powerOn));
+
+    // если iPhone остановил комнату, запускаем снова
+    if (isIOS) {
+      const resume = () => {
+        const room = document.querySelector('body > video.active');
+        if (room.paused) play(room);
+      };
+      document.addEventListener('click', resume);
+      document.addEventListener('visibilitychange', resume);
+    }
 
     playRandomSong();
     start(winter);
