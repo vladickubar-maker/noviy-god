@@ -1,0 +1,522 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>cerebrum-1</title>
+  <link href="https://fonts.googleapis.com/css2?family=VT323&display=swap" rel="stylesheet">
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+
+    video {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: scale-down;
+      opacity: 0;
+      pointer-events: none;
+    }
+    video.active { opacity: 1; }
+
+    button {
+      position: fixed;
+      border: 0;
+      padding: 0;
+      outline: none;
+      background: transparent;
+      cursor: pointer;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    #screen { inset: 0; width: 100%; height: 100%; }
+
+    /* окно с видео или картинкой поверх всего */
+    #viewer {
+      position: fixed;
+      inset: 0;
+      z-index: 10;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(0, 0, 0, 0.6);
+    }
+    #viewer video {
+      position: static;
+      width: min(80vw, 142vh);
+      height: auto;
+      max-height: 80vh;
+      object-fit: contain;
+      opacity: 1;
+      pointer-events: auto;
+    }
+    #viewer img { height: 80vh; width: auto; max-width: 80vw; object-fit: contain; }
+
+    /* терминал */
+    #terminal {
+      position: fixed;
+      inset: 0;
+      z-index: 5;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #000;
+    }
+
+    #viewer[hidden], #terminal[hidden],
+    #viewer video[hidden], #viewer img[hidden] { display: none; }
+
+    #stage {
+      position: relative;
+      width: min(100vw, 177.78vh);
+      aspect-ratio: 16 / 9;
+      container-type: size;
+    }
+    #stage video { position: absolute; object-fit: contain; }
+    #stage video.shown { opacity: 1; }
+
+    #code {
+      position: absolute;
+      left: 29.2%;
+      top: 73%;
+      width: 44.4%;
+      height: 3.2%;
+      border: 0;
+      padding: 0;
+      outline: none;
+      background: transparent;
+      color: #a4e596;
+      caret-color: #a4e596;
+      font: 3.8cqh/1 'VT323', monospace;
+      text-transform: uppercase;
+    }
+
+    #closeTerm { position: absolute; left: 93.9%; top: 2.3%; width: 4.8%; height: 8.6%; }
+  </style>
+</head>
+<body>
+
+  <video id="powerOff" class="active" autoplay loop muted playsinline preload="auto">
+    <source src="video/power_off.mp4">
+    <source src="video/power_off.mov">
+  </video>
+  <video id="powerOn" playsinline preload="auto">
+    <source src="video/power_on.mp4">
+    <source src="video/power_on.mov">
+  </video>
+  <video id="working" loop playsinline preload="auto">
+    <source src="video/working.mp4">
+    <source src="video/working.mov">
+  </video>
+
+  <button id="screen" type="button" aria-label="Включить"></button>
+
+  <div id="terminal" hidden>
+    <div id="stage">
+      <video id="termClose" loop playsinline preload="auto">
+        <source src="video/close.mp4">
+        <source src="video/close.mov">
+      </video>
+      <video id="termDenied" playsinline preload="auto">
+        <source src="video/denied.mp4">
+        <source src="video/denied.mov">
+      </video>
+      <video id="termApproved" playsinline preload="auto">
+        <source src="video/approved.mp4">
+        <source src="video/approved.mov">
+      </video>
+      <input id="code" type="text" maxlength="40" autocomplete="off" autocapitalize="off"
+             spellcheck="false" enterkeyhint="go" aria-label="Код доступа" hidden>
+      <button id="closeTerm" type="button" aria-label="Закрыть"></button>
+    </div>
+  </div>
+
+  <div id="viewer" hidden>
+    <video id="clip" controls playsinline hidden></video>
+    <img id="picture" alt="" hidden>
+  </div>
+
+  <script>
+    const VOLUME = 0.2;   // громкость песен и радио
+    const AMBIENT = 0.15; // громкость winter и pc
+    const EFFECT = 0.5;   // громкость correct и incorrect
+    const DUCK = 0.2;     // во время видео звук тише в 5 раз
+    const BASE_W = 1920;
+    const BASE_H = 1080;
+    const CODE = '9286413';
+    const GAME_LINK = 'https://s.team/y26/dqmbprbg?l=english';
+    const TEA_LINK = 'https://www.pravilamag.ru/life-style/755611-vmesto-tremora-bodrost-i-spokoistvie-pochemu-lyudi-stali-chashche-vybirat-chai-vmesto-kofe/';
+    const GLASSES_LINK = 'https://www.ray-ban.com/asean/eyeglasses/RX6512rb6512%20optics-dark%20brown/8056597942010';
+
+    const $ = id => document.getElementById(id);
+    const powerOff = $('powerOff'), powerOn = $('powerOn'), working = $('working');
+    const screenButton = $('screen'), viewer = $('viewer'), clip = $('clip'), picture = $('picture');
+    const terminal = $('terminal'), codeInput = $('code');
+    const termClose = $('termClose'), termDenied = $('termDenied'), termApproved = $('termApproved');
+
+    const openLink = url => () => window.open(url, '_blank', 'noopener');
+
+    // ---------- музыка ----------
+    const player = new Audio();
+    player.volume = VOLUME;
+    let radioPlaying = false;
+    let errors = 0;
+    let currentSong = 0; // 0 значит, что сейчас не песня из очереди
+    let queue = [];
+    let last = 0;
+
+    try {
+      queue = (JSON.parse(localStorage.getItem('songs16')) || []).filter(n => n >= 1 && n <= 16);
+      last = Number(localStorage.getItem('lastSong'));
+    } catch (e) {}
+
+    function nextSong() {
+      if (!queue.length) {
+        queue = Array.from({ length: 16 }, (_, i) => i + 1);
+        for (let i = queue.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [queue[i], queue[j]] = [queue[j], queue[i]];
+        }
+        if (queue[queue.length - 1] === last) queue.reverse();
+      }
+      return queue[queue.length - 1];
+    }
+
+    function markPlayed() {
+      const i = queue.indexOf(currentSong);
+      if (i === -1) return;
+      queue.splice(i, 1);
+      last = currentSong;
+      try {
+        localStorage.setItem('songs16', JSON.stringify(queue));
+        localStorage.setItem('lastSong', last);
+      } catch (e) {}
+    }
+
+    // включить конкретный файл вне очереди
+    function playFile(name) {
+      radioPlaying = false;
+      currentSong = 0;
+      player.src = `sounds/${name}.mp3`;
+      player.play().catch(() => {});
+    }
+
+    function playRandomSong() {
+      const song = nextSong();
+      playFile(song);
+      currentSong = song;
+    }
+
+    function playRadio() {
+      if (radioPlaying) return;
+      playFile('radio');
+      radioPlaying = true;
+    }
+
+    player.addEventListener('playing', () => {
+      errors = 0;
+      markPlayed();
+    });
+    player.addEventListener('ended', playRandomSong);
+    player.addEventListener('error', () => {
+      if (player.src.endsWith('.mp3')) {
+        player.src = player.src.replace(/\.mp3$/, '.m4a');
+        player.play().catch(() => {});
+        return;
+      }
+      markPlayed();
+      if (++errors < 5) playRandomSong();
+    });
+
+    // ---------- фоновые звуки и эффекты ----------
+    function makeSound(name, loop, volume) {
+      const sound = new Audio(`sounds/${name}.mp3`);
+      sound.preload = 'auto';
+      sound.volume = volume;
+      sound.loop = loop;
+      sound.addEventListener('error', () => {
+        if (!sound.src.endsWith('.mp3')) return;
+        sound.src = `sounds/${name}.m4a`;
+        if (sound.wanted) start(sound);
+      });
+      return sound;
+    }
+
+    function start(sound) {
+      sound.wanted = true;
+      sound.currentTime = 0;
+      sound.play().catch(() => {});
+    }
+
+    function stop(sound) {
+      sound.wanted = false;
+      sound.pause();
+    }
+
+    const winter = makeSound('winter', true, AMBIENT);
+    const pc = makeSound('pc', false, AMBIENT);
+    const correct = makeSound('correct', false, EFFECT);
+    const incorrect = makeSound('incorrect', false, EFFECT);
+
+    function duck(on) {
+      const k = on ? DUCK : 1;
+      player.volume = VOLUME * k;
+      winter.volume = AMBIENT * k;
+      pc.volume = AMBIENT * k;
+    }
+
+    // ---------- видео и картинки поверх ----------
+    let clipName = '';
+    let paused = []; // что остановили на время ng
+
+    function openClip(name) {
+      clipName = name;
+      if (name === 'ng') {
+        paused = [player, winter, pc].filter(a => !a.paused && !a.ended);
+        paused.forEach(a => a.pause());
+      } else {
+        duck(true);
+      }
+      clip.replaceChildren(...['mp4', 'mov'].map(ext => {
+        const source = document.createElement('source');
+        source.src = `video/${name}.${ext}`;
+        return source;
+      }));
+      clip.load();
+      clip.hidden = false;
+      picture.hidden = true;
+      viewer.hidden = false;
+      clip.play().catch(() => {});
+    }
+
+    let gallery = [];
+    let index = 0;
+    let looped = false;
+    let paths = [];
+
+    function showPicture() {
+      const name = gallery[index];
+      paths = ['images', 'image'].flatMap(folder =>
+        ['.jpg', '.jpeg', '.png', '.webp', ''].map(ext => `${folder}/${name}${ext}`));
+      picture.src = paths.shift();
+    }
+
+    // names: картинки по порядку, loop: после последней снова первая
+    function openGallery(names, loop = false) {
+      gallery = names;
+      index = 0;
+      looped = loop;
+      clipName = '';
+      showPicture();
+      picture.hidden = false;
+      clip.hidden = true;
+      viewer.hidden = false;
+    }
+
+    picture.addEventListener('error', () => {
+      if (paths.length) picture.src = paths.shift();
+    });
+
+    picture.addEventListener('click', () => {
+      if (index < gallery.length - 1) index++;
+      else if (looped) index = 0;
+      else return;
+      showPicture();
+    });
+
+    function closeViewer() {
+      clip.pause();
+      clip.replaceChildren();
+      clip.load();
+      viewer.hidden = true;
+      duck(false);
+      paused.forEach(a => a.play().catch(() => {}));
+      paused = [];
+      if (clipName === 'ng') closeTerminal();
+      else if (!terminal.hidden) codeInput.focus();
+    }
+
+    viewer.addEventListener('click', e => {
+      if (e.target === viewer) closeViewer();
+    });
+
+    // ---------- терминал ----------
+    const termVideos = [termClose, termDenied, termApproved];
+    let wanted = null;
+
+    function showTerm(video) {
+      wanted = video;
+      codeInput.hidden = true;
+      video.currentTime = 0;
+      video.play().catch(() => {});
+      stop(correct);
+      stop(incorrect);
+      if (video === termApproved) start(correct);
+      if (video === termDenied) start(incorrect);
+    }
+
+    termVideos.forEach(video => {
+      video.addEventListener('playing', () => {
+        if (video !== wanted) return video.pause();
+        termVideos.forEach(other => {
+          other.classList.toggle('shown', other === video);
+          if (other !== video) other.pause();
+        });
+        if (video === termClose) {
+          codeInput.hidden = false;
+          codeInput.focus();
+        }
+      });
+    });
+
+    function openTerminal() {
+      codeInput.value = '';
+      terminal.hidden = false;
+      showTerm(termClose);
+    }
+
+    function closeTerminal() {
+      wanted = null;
+      termVideos.forEach(video => {
+        video.pause();
+        video.classList.remove('shown');
+      });
+      stop(correct);
+      stop(incorrect);
+      codeInput.hidden = true;
+      terminal.hidden = true;
+    }
+
+    $('closeTerm').addEventListener('click', closeTerminal);
+
+    // команды пишутся маленькими буквами и без запятых
+    const commands = {
+      [CODE]: () => showTerm(termApproved),
+      '67': openLink('https://kkdpb-vl.ru/vjvxvqyaup'),
+      'сахарный ключ': openLink('https://san-saxar.ru/'),
+      'владивосток': () => playFile('vladik'),
+      'андрей анатольевич пидор': openLink('https://g-george.ru/service/semnye-protezy.html'),
+      'паша панков': () => openClip('pankov')
+    };
+
+    codeInput.addEventListener('keydown', e => {
+      if (e.key !== 'Enter') return;
+      const value = codeInput.value.toLowerCase()
+        .replace(/ё/g, 'е')
+        .replace(/[^a-zа-я0-9]+/g, ' ')
+        .trim();
+      if (!value) return;
+      codeInput.value = '';
+      if (Object.hasOwn(commands, value)) commands[value]();
+      else showTerm(termDenied);
+    });
+
+    termDenied.addEventListener('ended', () => {
+      if (wanted === termDenied) showTerm(termClose);
+    });
+    termApproved.addEventListener('ended', () => {
+      if (wanted === termApproved) openClip('ng');
+    });
+
+    // ---------- невидимые кнопки (координаты на картинке 1920x1080) ----------
+    const rect = (x1, y1, x2, y2) => [[x1, y1], [x2, y1], [x2, y2], [x1, y2]];
+    const photo = n => () => openGallery([`photo${n}`]);
+    const phonePhotos = [1, 2, 3, 4, 5, 6, 7].map(n => `telephone${n}`);
+
+    const spots = [
+      ['Радио', rect(242, 506, 447, 637), playRadio],
+      ['Экран 1', rect(333, 80, 579, 280), () => openClip('video1')],
+      ['Экран 2', rect(843, 19, 1011, 149), () => openClip('video2')],
+      ['Экран 3', rect(1297, 44, 1482, 192), () => openClip('video3')],
+      ['Экран 4', [[1222, 420], [1428, 420], [1392, 465], [1400, 490], [1463, 530], [1463, 601], [1222, 601]], () => openClip('video4')],
+      ['Экран 5', rect(1270, 749, 1421, 865), () => openClip('video5')],
+      ['Экран 6', rect(262, 669, 473, 841), () => openClip('video6')],
+      ['Джойстик', rect(137, 844, 296, 946), openLink(GAME_LINK)],
+      ['Картина', [[5, 12], [135, 78], [140, 585], [13, 605]], () => openGallery(['kartina'])],
+      ['Книга', [[304, 956], [440, 937], [628, 990], [628, 1022], [420, 1046], [304, 995]], () => openGallery(['kniga', 'page'])],
+      ['Очки', rect(1038, 930, 1214, 992), openLink(GLASSES_LINK)],
+      ['Кружка', rect(1255, 882, 1393, 988), openLink(TEA_LINK)],
+      ['Компьютер', [[680, 446], [1061, 446], [1061, 760], [1038, 760], [1038, 790], [1077, 820], [1077, 896], [678, 896], [678, 790], [704, 785], [704, 760], [680, 760]], openTerminal],
+      ['Фото 1', [[511, 337], [590, 331], [614, 401], [538, 424]], photo(1)],
+      ['Фото 2', [[640, 192], [710, 170], [743, 256], [673, 281]], photo(2)],
+      ['Фото 3', [[851, 212], [936, 233], [902, 329], [822, 301]], photo(3)],
+      ['Фото 4', [[826, 330], [902, 349], [879, 445], [800, 427]], photo(4)],
+      ['Фото 5', [[668, 308], [744, 303], [751, 396], [675, 401]], photo(5)],
+      ['Фото 6', [[570, 456], [646, 442], [664, 540], [587, 549]], photo(6)],
+      ['Телефон', [[1425, 870], [1440, 852], [1480, 843], [1580, 840], [1640, 856], [1680, 890], [1682, 915], [1650, 925], [1642, 975], [1610, 1012], [1436, 1002], [1440, 940], [1462, 900], [1425, 898]], () => openGallery(phonePhotos, true)]
+    ].map(([name, shape, action]) => {
+      const xs = shape.map(p => p[0]);
+      const ys = shape.map(p => p[1]);
+      const box = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+      const [x1, y1, x2, y2] = box;
+
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.hidden = true;
+      button.setAttribute('aria-label', name);
+      button.addEventListener('click', action);
+      button.style.clipPath = `polygon(${shape.map(([x, y]) =>
+        `${(x - x1) / (x2 - x1) * 100}% ${(y - y1) / (y2 - y1) * 100}%`).join(',')})`;
+      document.body.appendChild(button);
+      return { box, button };
+    });
+
+    function placeButtons() {
+      const video = document.querySelector('video.active');
+      const vw = video.videoWidth;
+      const vh = video.videoHeight;
+      if (!vw) return;
+
+      const scale = Math.min(1, innerWidth / vw, innerHeight / vh);
+      const width = vw * scale;
+      const height = vh * scale;
+      const left = (innerWidth - width) / 2;
+      const top = (innerHeight - height) / 2;
+      const kx = width / BASE_W;
+      const ky = height / BASE_H;
+
+      spots.forEach(({ box: [x1, y1, x2, y2], button }) => {
+        button.style.left = left + x1 * kx + 'px';
+        button.style.top = top + y1 * ky + 'px';
+        button.style.width = (x2 - x1) * kx + 'px';
+        button.style.height = (y2 - y1) * ky + 'px';
+      });
+    }
+
+    addEventListener('resize', placeButtons);
+
+    // ---------- видео комнаты ----------
+    function switchTo(next, previous) {
+      next.addEventListener('playing', () => {
+        next.classList.add('active');
+        previous.classList.remove('active');
+        previous.pause();
+        placeButtons();
+      }, { once: true });
+
+      next.play().catch(() => {
+        next.muted = true;
+        next.play();
+      });
+    }
+
+    screenButton.addEventListener('click', () => {
+      screenButton.hidden = true;
+      if (player.paused) player.play().catch(() => {});
+      if (winter.paused) start(winter);
+      start(pc);
+      switchTo(powerOn, powerOff);
+    });
+
+    powerOn.addEventListener('playing', () => {
+      spots.forEach(spot => { spot.button.hidden = false; });
+    }, { once: true });
+
+    powerOn.addEventListener('ended', () => switchTo(working, powerOn));
+
+    playRandomSong();
+    start(winter);
+  </script>
+
+</body>
+</html>
